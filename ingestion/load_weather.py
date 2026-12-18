@@ -1,8 +1,9 @@
+import argparse
+
 import requests
 
-from db import get_connection
+from db import get_connection, get_locations
 
-LOCATION_ID = 1
 API_URL = "https://api.open-meteo.com/v1/forecast"
 HOURLY_VARIABLES = [
     "temperature_2m",
@@ -10,7 +11,6 @@ HOURLY_VARIABLES = [
     "precipitation",
     "wind_speed_10m",
 ]
-PAST_DAYS = 1
 FORECAST_DAYS = 1
 
 UPSERT_SQL = """
@@ -28,21 +28,12 @@ DO UPDATE SET
 """
 
 
-def get_location(conn, location_id):
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT latitude, longitude FROM raw.locations WHERE location_id = %s",
-            (location_id,),
-        )
-        return cur.fetchone()
-
-
-def fetch_weather(latitude, longitude):
+def fetch_weather(latitude, longitude, past_days):
     params = {
         "latitude": latitude,
         "longitude": longitude,
         "hourly": ",".join(HOURLY_VARIABLES),
-        "past_days": PAST_DAYS,
+        "past_days": past_days,
         "forecast_days": FORECAST_DAYS,
         "timezone": "GMT",
     }
@@ -68,14 +59,21 @@ def to_rows(location_id, hourly):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--past-days", type=int, default=3)
+    args = parser.parse_args()
+
     conn = get_connection()
     try:
-        latitude, longitude = get_location(conn, LOCATION_ID)
-        hourly = fetch_weather(latitude, longitude)
-        rows = to_rows(LOCATION_ID, hourly)
-        with conn, conn.cursor() as cur:
-            cur.executemany(UPSERT_SQL, rows)
-        print(f"Upserted {len(rows)} weather rows for location_id={LOCATION_ID}")
+        total = 0
+        for location_id, latitude, longitude in get_locations(conn):
+            hourly = fetch_weather(latitude, longitude, args.past_days)
+            rows = to_rows(location_id, hourly)
+            with conn, conn.cursor() as cur:
+                cur.executemany(UPSERT_SQL, rows)
+            print(f"location_id={location_id}: upserted {len(rows)} weather rows")
+            total += len(rows)
+        print(f"Done: {total} weather rows")
     finally:
         conn.close()
 
